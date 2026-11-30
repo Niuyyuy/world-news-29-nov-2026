@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Publish the reviewed front page for 29 November 2026.
+"""Ship the reviewed front page for 29 November 2026.
 
-Copies the entry.png that draw.py rendered into the directory the
-grader provides (MAKEFUN_OUTPUT_DIR, falling back to /output),
-after checking the reviewed image is a complete 1024x1024 PNG
-under 1 MiB, and verifies the published copy by SHA-256.
+Takes the entry.png that draw.py produced and copies it into the
+folder the grader hands over through MAKEFUN_OUTPUT_DIR, defaulting
+to /output. Before copying, the image is walked chunk by chunk to
+confirm it is a genuine 1024x1024 PNG under 1 MiB with sound CRCs;
+after copying, the two files are compared by SHA-256 so a partial
+write can never pass silently. `main.py --verify` repeats the same
+checks on a published copy without touching it.
 
-Standard library only; no network, no clock reads, deterministic.
+Standard library only. No network, no clock, deterministic.
 """
 import hashlib
 import os
@@ -15,30 +18,30 @@ import struct
 import sys
 import zlib
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-SOURCE = os.path.join(HERE, "entry.png")
-MAX_BYTES = 1048576
-WANT_W, WANT_H = 1024, 1024
-PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+BASE = os.path.dirname(os.path.abspath(__file__))
+REVIEWED = os.path.join(BASE, "entry.png")
+LIMIT = 1048576
+SIDE = 1024
+MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
-def sha256_of(path):
+def sha256_file(path):
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(65536), b""):
-            digest.update(chunk)
+        for block in iter(lambda: handle.read(65536), b""):
+            digest.update(block)
     return digest.hexdigest()
 
 
-def inspect_png(path):
-    """Return (width, height) after walking every chunk and its CRC."""
+def check_png_bytes(path):
+    """Walk a PNG's chunks, checking CRCs, and return its size."""
     with open(path, "rb") as handle:
         blob = handle.read()
-    if len(blob) < 8 or blob[:8] != PNG_MAGIC:
+    if len(blob) < 8 or blob[:8] != MAGIC:
         raise SystemExit("not a PNG file: %s" % path)
-    if len(blob) > MAX_BYTES:
+    if len(blob) > LIMIT:
         raise SystemExit("entry.png over 1 MiB: %d bytes" % len(blob))
-    pos, width, height = 8, None, None
+    pos, width, height, saw_end = 8, None, None, False
     while pos + 8 <= len(blob):
         size = struct.unpack(">I", blob[pos:pos + 4])[0]
         kind = blob[pos + 4:pos + 8]
@@ -52,37 +55,24 @@ def inspect_png(path):
             width, height = struct.unpack(">II", blob[pos + 8:pos + 16])
         pos = end
         if kind == b"IEND":
+            saw_end = True
             break
-    else:
+    if not saw_end:
         raise SystemExit("PNG has no IEND chunk")
-    if width != WANT_W or height != WANT_H:
+    if width != SIDE or height != SIDE:
         raise SystemExit("entry.png is %sx%s, want 1024x1024"
                          % (width, height))
     return width, height
 
 
-def check_published(out_dir):
-    """Re-check a published copy against the reviewed image."""
-    target = os.path.join(out_dir, "entry.png")
-    if not os.path.exists(target):
-        raise SystemExit("no published copy at %s" % target)
-    inspect_png(target)
-    want = sha256_of(SOURCE)
-    got = sha256_of(target)
-    if want != got:
-        raise SystemExit("published copy differs from reviewed image")
-    print("verified %s (%d bytes, sha256 %s)"
-          % (target, os.path.getsize(target), got))
-
-
-def publish():
-    inspect_png(SOURCE)
+def publish_entry():
+    check_png_bytes(REVIEWED)
     out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
     os.makedirs(out_dir, exist_ok=True)
     target = os.path.join(out_dir, "entry.png")
-    shutil.copyfile(SOURCE, target)
-    want = sha256_of(SOURCE)
-    got = sha256_of(target)
+    shutil.copyfile(REVIEWED, target)
+    want = sha256_file(REVIEWED)
+    got = sha256_file(target)
     if want != got:
         raise SystemExit("published copy hash mismatch: %s != %s"
                          % (got, want))
@@ -90,17 +80,30 @@ def publish():
           % (target, os.path.getsize(target), got))
 
 
-def main(argv):
+def verify_entry():
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    target = os.path.join(out_dir, "entry.png")
+    if not os.path.exists(target):
+        raise SystemExit("no published copy at %s" % target)
+    check_png_bytes(target)
+    want = sha256_file(REVIEWED)
+    got = sha256_file(target)
+    if want != got:
+        raise SystemExit("published copy differs from reviewed image")
+    print("verified %s (%d bytes, sha256 %s)"
+          % (target, os.path.getsize(target), got))
+
+
+def entry_point(argv):
     if argv and argv[0] == "--verify":
-        out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-        check_published(out_dir)
+        verify_entry()
         return 0
     if argv:
         print("usage: main.py [--verify]", file=sys.stderr)
         return 2
-    publish()
+    publish_entry()
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(entry_point(sys.argv[1:]))
